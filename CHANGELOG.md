@@ -2018,10 +2018,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   can pull a schema cursor that another clone has already moved past 0053
   while its own `wisps` table keeps an older shape. Before, no migration
   reached it, and creating a wisp failed with `Error 1054 ... Unknown
-  column 'started_at' in 'wisps'`. The open now checks the `wisps`
-  shape and adds the missing columns. On a healthy store it reads only the
-  `wisps` table's own metadata (`SHOW TABLES`, `SHOW COLUMNS`) and runs no
-  DDL. No migration file or number is added.
+  column 'started_at' in 'wisps'`. Ignored migration 0032 now adds either
+  missing column, guarded like ignored 0013, 0020, 0027 and 0029. The ignored
+  cursor is clone-local, so each clone runs it once, and it changes nothing
+  on a `wisps` table that already has both columns or on a clone with no
+  `wisps` table.
 - **Proxied-server workspaces and `bd serve` refuse a database whose schema is
   ahead of the binary**, as embedded and server mode already did. An older
   `bd` that a newer `bd` had migrated past now stops with a schema-skew error
