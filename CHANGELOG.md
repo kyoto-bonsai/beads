@@ -7,6 +7,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+
+- **`TestProxy_HappyPath_Echo` no longer fails when the fake backend counts
+  its echo late** (#8667). The fake counts `BytesOut` after its pipe write
+  returns, so the test could read the counter before the count landed. It now
+  waits for the backend handlers to return first. Test only.
+
 ## [1.5.1] - 2026-12-30
 
 A patch release on [1.5.0] with one fix, the root-password race: a
