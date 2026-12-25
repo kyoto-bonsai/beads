@@ -148,71 +148,77 @@ jobs:
             echo "::warning::/usr/local/go exists without bin/go; tests that exec go may fail"
           fi
 
-      # busybox_static (MODULE.bazel http_file, sha256 pinned there) is taken from a fixed commit of this fork, not
-      # from busybox.net, which GitHub-hosted runners often cannot reach (connect timeout). The bytes
-      # are checked against that sha256 and put in the repository cache Bazel reports, with Bazel 9's canonical-id
-      # marker (id-<sha256 of the URL>), so http_file takes them from the cache and makes no request; Bazel hashes the
-      # entry again when it uses it. No payload, or other bytes, is a pre-fail (receipt, no make test). A MODULE.bazel
-      # that no longer pins this sha256 and URL gets no seed and fetches as before. The Bazel server bazel info starts
-      # is shut down, so make test starts its own in its cgroup.
-      - name: seed busybox_static
+      # busybox_static and toybox_static (MODULE.bazel http_files, sha256 pinned there) are taken from fixed commits of
+      # this fork, not from busybox.net and landley.net, which GitHub-hosted runners often cannot reach (connect
+      # timeout). The bytes are checked against that sha256 and put in the repository cache Bazel reports, with Bazel
+      # 9's canonical-id marker (id-<sha256 of the URL>), so http_file takes them from the cache and makes no request;
+      # Bazel hashes the entry again when it uses it. No payload, or other bytes, is a pre-fail that names the file
+      # (receipt, no make test). A file whose sha256 and URL MODULE.bazel no longer pins gets no seed and is fetched as
+      # before; the other file is still seeded. The Bazel server bazel info starts is shut down, so make test starts
+      # its own in its cgroup.
+      - name: seed busybox_static and toybox_static
         if: env.GATE_PRE_FAIL == ''
         env:
           PAYLOAD_REPO: https://github.com/${{ github.repository }}.git
-          PAYLOAD_COMMIT: d3a9016e6557ba6a50e42bc398d2b5c1da7ec66e
-          PAYLOAD_PATH: busybox-1.35.0-x86_64-linux-musl/busybox
-          PAYLOAD_SHA256: 6e123e7f3202a8c1e9b1f94d8941580a25135382b99e8d3e34fb858bba311348
-          PAYLOAD_URL: https://busybox.net/downloads/binaries/1.35.0-x86_64-linux-musl/busybox
+          BUSYBOX_COMMIT: d3a9016e6557ba6a50e42bc398d2b5c1da7ec66e
+          BUSYBOX_PATH: busybox-1.35.0-x86_64-linux-musl/busybox
+          BUSYBOX_SHA256: 6e123e7f3202a8c1e9b1f94d8941580a25135382b99e8d3e34fb858bba311348
+          BUSYBOX_URL: https://busybox.net/downloads/binaries/1.35.0-x86_64-linux-musl/busybox
+          TOYBOX_COMMIT: 11976cdb3d5917f5bce0aef3adc195f32ddc1df8
+          TOYBOX_PATH: toybox-0.8.15-x86_64/toybox-x86_64
+          TOYBOX_SHA256: 38e03ffd8aead8ca26833e1e5c90a9ea7250f3719c29d779ebff7aa55c9d2dac
+          TOYBOX_URL: https://landley.net/toybox/downloads/binaries/0.8.15/toybox-x86_64
         run: |
           set -uo pipefail
-          if ! grep -qF "sha256 = \"$PAYLOAD_SHA256\"" MODULE.bazel || ! grep -qF "urls = [\"$PAYLOAD_URL\"]" MODULE.bazel; then
-            echo "::warning::MODULE.bazel does not pin busybox_static at $PAYLOAD_SHA256 from $PAYLOAD_URL: no seed"
-            exit 0
-          fi
           d="$RUNNER_TEMP/gc-gate-payload"
-          rm -rf "$d"
-          git init -q "$d"
-          got=""
-          for try in 1 2 3; do
-            if timeout 120 git -C "$d" fetch -q --depth=1 --no-tags "$PAYLOAD_REPO" "$PAYLOAD_COMMIT"; then
-              got=$(git -C "$d" rev-parse --verify --quiet "FETCH_HEAD^{commit}" || true)
-              [ "$got" = "$PAYLOAD_COMMIT" ] && break
+          cache=""
+          pre_fail() {  # GATE_PRE_FAIL value, reason: ends the step, make test does not run
+            echo "::error::$2"
+            echo "GATE_PRE_FAIL=$1" >> "$GITHUB_ENV"
+            exit 0
+          }
+          seed() {  # name (busybox or toybox), payload commit, path in it, sha256, URL
+            local name="$1" commit="$2" path="$3" sha="$4" url="$5" got="" info_rc=0 try entry id
+            if ! grep -qF "sha256 = \"$sha\"" MODULE.bazel || ! grep -qF "urls = [\"$url\"]" MODULE.bazel; then
+              echo "::warning::MODULE.bazel does not pin ${name}_static at $sha from $url: no seed"
+              return 0
             fi
-            sleep $((try * 5))
-          done
-          if [ "$got" != "$PAYLOAD_COMMIT" ]; then
-            echo "::error::payload commit $PAYLOAD_COMMIT not fetched from $PAYLOAD_REPO"
-            echo "GATE_PRE_FAIL=busybox_payload_unavailable" >> "$GITHUB_ENV"
-            exit 0
-          fi
-          if ! git -C "$d" cat-file blob "$PAYLOAD_COMMIT:$PAYLOAD_PATH" > "$d/payload" \
-              || ! echo "$PAYLOAD_SHA256  $d/payload" | sha256sum -c --status -; then
-            echo "::error::payload $PAYLOAD_PATH at $PAYLOAD_COMMIT is not sha256 $PAYLOAD_SHA256"
-            echo "GATE_PRE_FAIL=busybox_payload_mismatch" >> "$GITHUB_ENV"
-            exit 0
-          fi
-          info_rc=0
-          cache=$(bazel info repository_cache 2> "$d/info.err") || info_rc=$?
-          bazel shutdown > /dev/null 2>&1 || true
-          if [ "$info_rc" -ne 0 ] || [ -z "$cache" ]; then
-            cat "$d/info.err"
-            echo "::error::bazel info repository_cache failed (rc $info_rc)"
-            echo "GATE_PRE_FAIL=busybox_payload_unavailable" >> "$GITHUB_ENV"
-            exit 0
-          fi
-          entry="$cache/content_addressable/sha256/$PAYLOAD_SHA256"
-          id="id-$(printf '%s' "$PAYLOAD_URL" | sha256sum | cut -d' ' -f1)"
-          mkdir -p "$entry"
-          install -m 644 "$d/payload" "$entry/file.tmp"
-          mv -f "$entry/file.tmp" "$entry/file"
-          : > "$entry/$id"
-          if ! echo "$PAYLOAD_SHA256  $entry/file" | sha256sum -c --status -; then
-            echo "::error::seeded cache entry $entry/file is not sha256 $PAYLOAD_SHA256"
-            echo "GATE_PRE_FAIL=busybox_payload_mismatch" >> "$GITHUB_ENV"
-            exit 0
-          fi
-          rm -rf "$d"
-          echo "seeded busybox_static: $entry ($id) from $PAYLOAD_COMMIT"
+            rm -rf "$d"
+            git init -q "$d"
+            for try in 1 2 3; do
+              if timeout 120 git -C "$d" fetch -q --depth=1 --no-tags "$PAYLOAD_REPO" "$commit"; then
+                got=$(git -C "$d" rev-parse --verify --quiet "FETCH_HEAD^{commit}" || true)
+                [ "$got" = "$commit" ] && break
+              fi
+              sleep $((try * 5))
+            done
+            [ "$got" = "$commit" ] \
+              || pre_fail "${name}_payload_unavailable" "payload commit $commit not fetched from $PAYLOAD_REPO"
+            if ! git -C "$d" cat-file blob "$commit:$path" > "$d/payload" \
+                || ! echo "$sha  $d/payload" | sha256sum -c --status -; then
+              pre_fail "${name}_payload_mismatch" "payload $path at $commit is not sha256 $sha"
+            fi
+            if [ -z "$cache" ]; then
+              cache=$(bazel info repository_cache 2> "$d/info.err") || info_rc=$?
+              bazel shutdown > /dev/null 2>&1 || true
+              if [ "$info_rc" -ne 0 ] || [ -z "$cache" ]; then
+                cat "$d/info.err"
+                pre_fail "${name}_payload_unavailable" "bazel info repository_cache failed (rc $info_rc)"
+              fi
+            fi
+            entry="$cache/content_addressable/sha256/$sha"
+            id="id-$(printf '%s' "$url" | sha256sum | cut -d' ' -f1)"
+            mkdir -p "$entry"
+            install -m 644 "$d/payload" "$entry/file.tmp"
+            mv -f "$entry/file.tmp" "$entry/file"
+            : > "$entry/$id"
+            echo "$sha  $entry/file" | sha256sum -c --status - \
+              || pre_fail "${name}_payload_mismatch" "seeded cache entry $entry/file is not sha256 $sha"
+            rm -rf "$d"
+            echo "seeded ${name}_static: $entry ($id) from $commit"
+          }
+          seed busybox "$BUSYBOX_COMMIT" "$BUSYBOX_PATH" "$BUSYBOX_SHA256" "$BUSYBOX_URL"
+          seed toybox "$TOYBOX_COMMIT" "$TOYBOX_PATH" "$TOYBOX_SHA256" "$TOYBOX_URL"
 
       # The code under test runs here: workflow commands are off while it runs, so it cannot print an annotation
       # (a second receipt) or other commands; GATE_RC is written after it, so it is the last value.
